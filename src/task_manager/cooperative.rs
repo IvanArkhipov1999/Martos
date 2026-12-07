@@ -708,10 +708,10 @@ impl CooperativeTaskManager {
     /// `exec_task_id`. Intended for tests.
     pub fn reset_task_manager() {
         unsafe {
-            for priority in 0..NUM_PRIORITIES {
-                if let Some(vec) = TASK_MANAGER.tasks[priority].as_mut() {
+            for slot in TASK_MANAGER.tasks.iter_mut() {
+                if let Some(vec) = slot.as_mut() {
                     vec.clear();
-                    TASK_MANAGER.tasks[priority] = None;
+                    *slot = None;
                 }
             }
             TASK_MANAGER.next_task_id = 0;
