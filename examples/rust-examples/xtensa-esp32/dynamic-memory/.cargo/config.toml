@@ -10,5 +10,12 @@ target = "xtensa-esp32-none-elf"
 [unstable]
 build-std = ["core", "alloc"]
 
+# ESP32 boards with chip revision below v3.0: esp-hal 1.x refuses to run on them
+# by default (ESP_HAL_CONFIG_MIN_CHIP_REVISION=300). Lower the threshold for old
+# silicon (officially unsupported mode; errata of old revisions remain the
+# application's responsibility).
+[env]
+ESP_HAL_CONFIG_MIN_CHIP_REVISION = "0"
+
 [target.'cfg(any(target_arch = "riscv32", target_arch = "xtensa"))']
 runner = "espflash flash --monitor"
