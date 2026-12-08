@@ -329,13 +329,13 @@ impl SyncMessage {
     /// - Sequence number (4 bytes)
     /// - Node ID (4 bytes)
     /// - Payload length (2 bytes)
-/// - Payload data (variable length)
-///
-/// The timestamp is sent as softmax representation: exp(timestamp_us / SOFTMAX_TEMPERATURE_US).
-///
-/// # Returns
-///
-/// A `Vec<u8>` containing the serialized message data.
+    /// - Payload data (variable length)
+    ///
+    /// The timestamp is sent as softmax representation: exp(timestamp_us / SOFTMAX_TEMPERATURE_US).
+    ///
+    /// # Returns
+    ///
+    /// A `Vec<u8>` containing the serialized message data.
     pub fn to_bytes(&self) -> Vec<u8> {
         // Format:
         // 1  byte  msg_type
@@ -599,8 +599,7 @@ impl TimeSyncManager {
         let b_hat = (mean_upper - mean_lower) / 2.0;
 
         // Gating (Eq. (10)): mean(e)^2 / (var(Δe) + ε) then sigmoid
-        let mean_e =
-            self.ic_error_window.iter().map(|&x| x as f64).sum::<f64>() / w as f64;
+        let mean_e = self.ic_error_window.iter().map(|&x| x as f64).sum::<f64>() / w as f64;
 
         // Δe(t) = e(t) - e(t-1) (Eq. (11))
         let mut deltas = Vec::with_capacity(w.saturating_sub(1));
@@ -919,7 +918,8 @@ impl TimeSyncManager {
                 let absb = fabs(self.pi_rate_correction);
                 let excess = (absb - self.config.beta_deadzone_d).max(0.0);
                 if excess > 0.0 {
-                    self.pi_rate_correction -= self.config.lambda_l * excess * self.pi_rate_correction;
+                    self.pi_rate_correction -=
+                        self.config.lambda_l * excess * self.pi_rate_correction;
                 }
             }
 
@@ -980,9 +980,7 @@ impl TimeSyncManager {
                     delta_logical_f as u64
                 };
 
-                let proposed = self
-                    .logical_time_us
-                    .saturating_add(delta_logical);
+                let proposed = self.logical_time_us.saturating_add(delta_logical);
 
                 // Enforce monotonicity: logical time must never go backwards.
                 if proposed > self.logical_time_us {
@@ -994,9 +992,7 @@ impl TimeSyncManager {
             // for compatibility with existing APIs:
             //   offset = \tilde{x}_i(t) − x_i(t)
             let offset_i64 = self.logical_time_us as i64 - real_time_us as i64;
-            let clamped = offset_i64
-                .max(i32::MIN as i64)
-                .min(i32::MAX as i64) as i32;
+            let clamped = offset_i64.max(i32::MIN as i64).min(i32::MAX as i64) as i32;
             self.time_offset_us.store(clamped, Ordering::Release);
 
             self.logical_time_us

@@ -259,8 +259,7 @@ impl SyncAlgorithm {
         // SoftMax_T(z) = c + T * (log(sum_exp) − log(m))
         // Normalization by m ensures SoftMax_T(z) = z when all z_k are equal.
         let m = times.len() as f64;
-        let consensus_time =
-            c + SOFTMAX_TEMPERATURE_US * (libm::log(sum_exp) - libm::log(m));
+        let consensus_time = c + SOFTMAX_TEMPERATURE_US * (libm::log(sum_exp) - libm::log(m));
 
         // Correction needed to move local logical time toward SoftMax_T
         (consensus_time - local_timestamp as f64) as i64

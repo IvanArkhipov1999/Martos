@@ -169,7 +169,12 @@ impl EspNowTimeSyncProtocol {
     ///
     /// * `Ok(())` - Message sent successfully
     /// * `Err(SyncError)` - Communication error occurred
-    pub fn send_sync_request(&mut self, target_mac: &[u8; 6], timestamp_us: u64, node_id: u32) -> SyncResult<()> {
+    pub fn send_sync_request(
+        &mut self,
+        target_mac: &[u8; 6],
+        timestamp_us: u64,
+        node_id: u32,
+    ) -> SyncResult<()> {
         let message = SyncMessage::new_sync_request(timestamp_us, node_id, 0, 0.0);
         // Note: Debug info would be added here in real implementation
         self.send_message(&message, target_mac)
