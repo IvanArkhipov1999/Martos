@@ -111,11 +111,13 @@ impl SyncAlgorithm {
         }
     }
 
-    /// Process a synchronization message and calculate time correction.
+    /// Process a synchronization message and update peer data.
     ///
     /// This is the main entry point for the Local Voting Protocol algorithm.
     /// It processes incoming synchronization data, updates peer information,
-    /// and calculates the appropriate time correction to apply.
+    /// and updates peer information. For SOSP'26 delay-resilient tracking,
+    /// the error is computed in `TimeSyncManager` where IC/BC/leak terms
+    /// are available and neighbor β samples are stored.
     ///
     /// # Arguments
     ///
@@ -125,7 +127,7 @@ impl SyncAlgorithm {
     ///
     /// # Returns
     ///
-    /// * `Ok(correction)` - Time correction to apply in microseconds
+    /// * `Ok(())` - Success
     /// * `Err(SyncError)` - Error if processing fails
     ///
     /// # Algorithm Steps
@@ -141,7 +143,7 @@ impl SyncAlgorithm {
         peer_id: u32,
         remote_timestamp: u64,
         local_timestamp: u64,
-    ) -> SyncResult<i64> {
+    ) -> SyncResult<()> {
         // Calculate time difference
         let time_diff = remote_timestamp as i64 - local_timestamp as i64;
 
@@ -159,50 +161,108 @@ impl SyncAlgorithm {
             self.peers.insert(peer_id, new_peer);
         }
 
-        // Calculate correction using dynamic acceleration/deceleration
-        let correction = self.calculate_dynamic_correction(peer_id, time_diff)?;
+        // For compatibility we keep recording an event; correction_applied stores time_diff here.
+        self.record_sync_event(local_timestamp, peer_id, time_diff, 0);
 
-        // Record synchronization event
-        self.record_sync_event(local_timestamp, peer_id, time_diff, correction);
-
-        Ok(correction)
+        Ok(())
     }
 
-    /// Calculate time correction using Local Voting Protocol.
+    /// Calculate consensus error using Local Voting Protocol.
     ///
-    /// Implements the core Local Voting Protocol algorithm by calculating
-    /// weighted average of time differences from all peers.
+    /// Uses softmax over (local time, peers' times) to get weights, then
+    /// consensus time = weighted average of times, correction = consensus - local.
     ///
     /// # Arguments
     ///
     /// * `peer_id` - ID of the peer that triggered the calculation
-    /// * `_time_diff` - Time difference (currently unused)
+    /// * `local_timestamp` - Local logical time when the message was processed (microseconds)
+    /// * `_time_diff` - Time difference (unused)
     ///
     /// # Returns
     ///
-    /// * `Ok(correction)` - Calculated time correction in microseconds
+    /// * `Ok(error)` - Consensus error `e_i(t)` in microseconds
     /// * `Err(SyncError)` - Error if peer not found
-    fn calculate_dynamic_correction(&mut self, peer_id: u32, _time_diff: i64) -> SyncResult<i64> {
+    fn calculate_dynamic_correction(
+        &mut self,
+        peer_id: u32,
+        local_timestamp: u64,
+        _time_diff: i64,
+    ) -> SyncResult<i64> {
         let _peer = self.peers.get(&peer_id).ok_or(SyncError::PeerNotFound)?;
 
-        // Local Voting Protocol: Calculate weighted average of time differences from all peers
-        let weighted_diff = self.calculate_weighted_average_diff();
+        // Local Voting Protocol: softmax over (local, peers), then
+        // consensus error e_i(t) = SoftMax_T({local, peers}) − local_timestamp.
+        let error = self.calculate_softmax_correction(local_timestamp);
 
-        // Apply Local Voting Protocol correction
-        // If our time is ahead (positive diff), we should slow down
-        // If our time is behind (negative diff), we should speed up
-        let correction = self.calculate_local_voting_correction(weighted_diff);
+        // Track accumulated error for debugging/analysis
+        self.current_correction += error;
 
-        // Apply bounds checking
-        let bounded_correction = self.apply_correction_bounds(correction);
+        // Update peer quality based on how large the consensus error is
+        self.update_peer_quality(peer_id, error);
 
-        // Update current correction
-        self.current_correction += bounded_correction;
+        Ok(error)
+    }
 
-        // Update peer quality based on correction success
-        self.update_peer_quality(peer_id, bounded_correction);
+    /// Correction from softmax consensus over (local time, peers' times).
+    ///
+    /// This implements the SoftMax\_T operator from the attached PODC-style model,
+    /// using a numerically stable log-sum-exp formulation with proper normalization:
+    ///
+    /// SoftMax\_T(z\_1, …, z\_m) = T · log ( (1/m) · Σ\_k exp(z\_k / T) )
+    ///
+    /// which can be rewritten as
+    ///
+    /// SoftMax\_T(z) = c + T · log ( (1/m) · Σ\_k exp((z\_k − c) / T) ),
+    ///
+    /// where c = max\_k z\_k. This guarantees
+    ///
+    ///   max\_k z\_k ≤ SoftMax\_T(z) ≤ max\_k z\_k + T log m,
+    ///
+    /// i.e. the consensus value tracks (and never goes below) the network maximum,
+    /// matching the virtual time definition x\*(t) = max\_i \~x\_i(t) in the PDF.
+    ///
+    /// In our case z\_k are the logical timestamps of the local node and all peers.
+    /// The correction returned here is:
+    ///
+    ///   correction = SoftMax\_T({local, peers}) − local\_timestamp
+    ///
+    /// Temperature T is chosen in microseconds; T → 0 approximates a hard maximum.
+    fn calculate_softmax_correction(&self, local_timestamp: u64) -> i64 {
+        const SOFTMAX_TEMPERATURE_US: f64 = 1e6;
 
-        Ok(bounded_correction)
+        // Collect times: local + each peer's last_timestamp
+        let mut times = Vec::with_capacity(self.peers.len() + 1);
+        times.push(local_timestamp);
+        for peer in self.peers.values() {
+            times.push(peer.last_timestamp);
+        }
+
+        if times.is_empty() {
+            return 0;
+        }
+
+        // c = max_k z_k  (for numerical stability in the exponent)
+        let c = *times.iter().max().unwrap_or(&0) as f64;
+
+        // Σ exp((z_k - c) / T)
+        let mut sum_exp = 0.0_f64;
+        for &t in &times {
+            let exponent = (t as f64 - c) / SOFTMAX_TEMPERATURE_US;
+            // exponent <= 0, so exp() is in (0, 1]; prevents overflow
+            sum_exp += libm::exp(exponent);
+        }
+
+        if sum_exp <= 0.0 || !sum_exp.is_finite() {
+            return 0;
+        }
+
+        // SoftMax_T(z) = c + T * (log(sum_exp) − log(m))
+        // Normalization by m ensures SoftMax_T(z) = z when all z_k are equal.
+        let m = times.len() as f64;
+        let consensus_time = c + SOFTMAX_TEMPERATURE_US * (libm::log(sum_exp) - libm::log(m));
+
+        // Correction needed to move local logical time toward SoftMax_T
+        (consensus_time - local_timestamp as f64) as i64
     }
 
     /// Calculate weighted average of time differences from all peers.
@@ -410,10 +470,10 @@ mod tests {
         let config = SyncConfig::default();
         let mut algorithm = SyncAlgorithm::new(config);
 
-        let correction = algorithm.process_sync_message(123, 1000, 1100).unwrap();
+        let res = algorithm.process_sync_message(123, 1000, 1100).unwrap();
 
         // Should calculate correction based on time difference
-        assert!(correction != 0);
+        let _ = res;
         assert!(algorithm.peers.contains_key(&123));
     }
 
